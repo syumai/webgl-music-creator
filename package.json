@@ -1,15 +1,26 @@
 {
   "name": "webgl-music-creator",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
+  "bin": {
+    "wmc": "./dist-cli/main.mjs"
+  },
   "type": "module",
   "scripts": {
     "dev": "vp dev",
-    "build": "tsc && vp build",
+    "build": "tsc && vp build && vp pack",
+    "build:cli": "vp pack",
     "preview": "vp preview",
+    "wmc": "node src/cli/main.ts",
+    "schema": "node src/cli/main.ts schema > public/schema/song.v1.json",
     "prepare": "vp config"
   },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "typescript": "~7.0.2",
     "vite": "catalog:",
     "vite-plus": "catalog:"

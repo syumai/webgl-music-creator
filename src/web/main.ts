@@ -1,40 +1,61 @@
 import "./style.css";
-import { Player } from "./audio/player.ts";
-import { ShaderError, SoundRenderer } from "./audio/soundRenderer.ts";
-import { generateShader } from "./codegen.ts";
+import { generateShader } from "../core/codegen.ts";
+import type { LiveState } from "../core/live.ts";
+import { ShaderError, SoundRenderer, createContextFromCanvas } from "../core/renderer.ts";
 import {
   DRUM_INSTRUMENTS,
+  FILE_EXTENSION,
   type Instrument,
+  MAX_BARS,
+  MAX_BPM,
   MELODIC_INSTRUMENTS,
+  MIN_BPM,
   STEPS_PER_BAR,
-  type Song,
-  type Track,
-  createTrack,
-  defaultSong,
+  SongFormatError,
+  demoSong,
   isDrum,
-  isSong,
+  parseSongData,
+  parseSongText,
+  serializeSong,
   songDuration,
   stepDuration,
+  toSongFile,
   totalSteps,
-} from "./song.ts";
+} from "../core/song.ts";
+import { encodeWav } from "../core/wav.ts";
+import { LiveClient } from "./live.ts";
+import {
+  type EditorSong,
+  type EditorTrack,
+  newEditorTrack,
+  toEditorSong,
+  toSongData,
+} from "./model.ts";
+import { Player } from "./player.ts";
 import { PianoRoll, trackHue } from "./ui/pianoRoll.ts";
 import { WaveformView } from "./ui/waveformView.ts";
-import { encodeWav } from "./wav.ts";
 
-const STORAGE_KEY = "webgl-music-creator:song";
+const STORAGE_KEY = "webgl-music-creator:song.v1";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
 <header class="topbar">
   <h1>WebGL Music Creator</h1>
+  <input id="title" class="title-input" placeholder="Untitled" aria-label="Song title" />
   <div class="transport">
     <button id="play" class="primary" title="Space">▶ Play</button>
-    <label>BPM <input id="bpm" type="number" min="40" max="240" step="1" /></label>
-    <label>Bars <input id="bars" type="number" min="1" max="16" step="1" /></label>
+    <label>BPM <input id="bpm" type="number" min="${MIN_BPM}" max="${MAX_BPM}" step="1" /></label>
+    <label>Bars <input id="bars" type="number" min="1" max="${MAX_BARS}" step="1" /></label>
     <label>Volume <input id="volume" type="range" min="0" max="1" step="0.01" value="0.8" /></label>
+  </div>
+  <div class="file-actions">
+    <button id="open">Open</button>
+    <button id="save">Save</button>
     <button id="export-wav">Export WAV</button>
     <button id="reset">Reset to demo</button>
+    <input id="file-input" type="file" accept=".json,application/json" hidden />
   </div>
+  <span id="live" class="live" hidden></span>
   <div id="status" class="status"></div>
 </header>
 <main class="layout">
@@ -80,12 +101,17 @@ function $<T extends HTMLElement>(selector: string): T {
 }
 
 const ui = {
+  title: $<HTMLInputElement>("#title"),
   play: $<HTMLButtonElement>("#play"),
   bpm: $<HTMLInputElement>("#bpm"),
   bars: $<HTMLInputElement>("#bars"),
   volume: $<HTMLInputElement>("#volume"),
+  open: $<HTMLButtonElement>("#open"),
+  save: $<HTMLButtonElement>("#save"),
+  fileInput: $<HTMLInputElement>("#file-input"),
   exportWav: $<HTMLButtonElement>("#export-wav"),
   reset: $<HTMLButtonElement>("#reset"),
+  live: $<HTMLSpanElement>("#live"),
   status: $<HTMLDivElement>("#status"),
   trackList: $<HTMLUListElement>("#track-list"),
   addInstrument: $<HTMLSelectElement>("#add-instrument"),
@@ -105,40 +131,39 @@ const ui = {
 
 // ---- State ------------------------------------------------------------
 
-function loadSong(): Song {
+function loadLocalSong(): EditorSong {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed: unknown = JSON.parse(raw);
-      if (isSong(parsed)) return parsed;
-    }
+    if (raw) return toEditorSong(parseSongText(raw));
   } catch {
     // Ignore corrupted data and fall back to the demo song
   }
-  return defaultSong();
+  return toEditorSong(demoSong());
 }
 
-let song = loadSong();
-let selectedId = song.tracks.at(-1)?.id ?? "";
+let song: EditorSong = toEditorSong(demoSong());
+let selectedId = "";
 let currentCode = "";
 let lastAudio: {
   left: Float32Array<ArrayBuffer>;
   right: Float32Array<ArrayBuffer>;
   sampleRate: number;
 } | null = null;
+let live: LiveClient | null = null;
 
-const selectedTrack = (): Track | null => song.tracks.find((t) => t.id === selectedId) ?? null;
+const selectedTrack = (): EditorTrack | null =>
+  song.tracks.find((t) => t.id === selectedId) ?? null;
 
 function setStatus(text: string, isError = false): void {
   ui.status.textContent = text;
   ui.status.classList.toggle("is-error", isError);
 }
 
-// ---- Engine --------------------------------------------------------
+// ---- Engine -----------------------------------------------------------
 
 let renderer: SoundRenderer;
 try {
-  renderer = new SoundRenderer();
+  renderer = new SoundRenderer(createContextFromCanvas(document.createElement("canvas")));
 } catch (e) {
   app.innerHTML = `<div class="fatal">${e instanceof Error ? e.message : String(e)}</div>`;
   throw e;
@@ -149,10 +174,18 @@ const waveform = new WaveformView(ui.waveform, (ratio) => player.seek(ratio * pl
 const pianoRoll = new PianoRoll(ui.pianoRoll, {
   onChange: () => {
     renderTrackList();
-    scheduleBuild();
+    commit();
   },
   onPreview: (midi) => player.preview(midi),
 });
+
+/** Called after every local edit: save (to the live server or localStorage) and rebuild */
+function commit(delay = 120): void {
+  const data = toSongData(song);
+  if (live) live.push(toSongFile(data));
+  else localStorage.setItem(STORAGE_KEY, serializeSong(data));
+  scheduleBuild(delay);
+}
 
 let buildTimer = 0;
 function scheduleBuild(delay = 120): void {
@@ -162,7 +195,6 @@ function scheduleBuild(delay = 120): void {
 
 /** Song -> generate GLSL -> compile & render the waveform with WebGL -> swap the playback buffer */
 async function build(): Promise<void> {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(song));
   currentCode = generateShader(song);
   ui.code.textContent = currentCode;
 
@@ -191,7 +223,21 @@ async function build(): Promise<void> {
   );
 }
 
-// ---- Track list --------------------------------------------------
+/** Replace the whole song (file open, reset, or a remote update) */
+function replaceSong(next: EditorSong): void {
+  const selectedIndex = Math.max(
+    0,
+    song.tracks.findIndex((t) => t.id === selectedId),
+  );
+  song = next;
+  const keep = song.tracks.find((t) => t.id === selectedId);
+  selectedId = keep?.id ?? song.tracks[Math.min(selectedIndex, song.tracks.length - 1)]?.id ?? "";
+  syncTransportInputs();
+  renderTrackList();
+  refreshRoll();
+}
+
+// ---- Track list -------------------------------------------------------
 
 function instrumentOptions(selected: Instrument): string {
   const group = (label: string, list: readonly string[]) =>
@@ -255,13 +301,13 @@ ui.trackList.addEventListener("click", (e) => {
   if (action === "mute") {
     track.muted = !track.muted;
     renderTrackList();
-    scheduleBuild();
+    commit();
   } else if (action === "delete") {
     song.tracks = song.tracks.filter((t) => t !== track);
     if (selectedId === track.id) selectedId = song.tracks[0]?.id ?? "";
     renderTrackList();
     refreshRoll();
-    scheduleBuild();
+    commit();
   } else if (track.id !== selectedId) {
     selectTrack(track.id);
   }
@@ -281,8 +327,9 @@ ui.trackList.addEventListener("input", (e) => {
     case "instrument": {
       const wasDrum = isDrum(track.instrument);
       track.instrument = el.value as Instrument;
-      if (wasDrum && !isDrum(track.instrument))
+      if (wasDrum && !isDrum(track.instrument)) {
         track.notes.forEach((n) => (n.midi = track.viewBase + 12));
+      }
       if (track.id === selectedId) refreshRoll();
       break;
     }
@@ -292,26 +339,25 @@ ui.trackList.addEventListener("input", (e) => {
       track[field] = Number(el.value);
       break;
   }
-  scheduleBuild(field === "name" ? 400 : 120);
+  commit(field === "name" ? 400 : 120);
 });
 
 ui.addInstrument.innerHTML = instrumentOptions("saw");
 ui.addTrack.addEventListener("click", () => {
   const instrument = ui.addInstrument.value as Instrument;
-  const track = createTrack(instrument, `${instrument} ${song.tracks.length + 1}`);
+  const track = newEditorTrack(instrument, `${instrument} ${song.tracks.length + 1}`);
   song.tracks.push(track);
   selectTrack(track.id);
-  scheduleBuild();
+  commit();
 });
 
-// ---- Piano roll actions ------------------------------------------------
+// ---- Piano roll actions -----------------------------------------------
 
 function shiftOctave(delta: number): void {
   const t = selectedTrack();
   if (!t) return;
   t.viewBase = Math.max(12, Math.min(96, t.viewBase + delta));
   refreshRoll();
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(song));
 }
 ui.octDown.addEventListener("click", () => shiftOctave(-12));
 ui.octUp.addEventListener("click", () => shiftOctave(12));
@@ -321,14 +367,15 @@ ui.clearTrack.addEventListener("click", () => {
   t.notes = [];
   renderTrackList();
   refreshRoll();
-  scheduleBuild();
+  commit();
 });
 
-// ---- Transport --------------------------------------------------
+// ---- Transport --------------------------------------------------------
 
 function syncTransportInputs(): void {
   ui.bpm.value = String(song.bpm);
   ui.bars.value = String(song.bars);
+  if (document.activeElement !== ui.title) ui.title.value = song.title;
 }
 
 async function togglePlay(): Promise<void> {
@@ -338,30 +385,30 @@ async function togglePlay(): Promise<void> {
 }
 ui.play.addEventListener("click", () => void togglePlay());
 
+ui.title.addEventListener("input", () => {
+  song.title = ui.title.value;
+  commit(400);
+});
 ui.bpm.addEventListener("change", () => {
   const v = Number(ui.bpm.value);
-  song.bpm = Number.isFinite(v) ? Math.max(40, Math.min(240, Math.round(v))) : song.bpm;
+  song.bpm = Number.isFinite(v) ? Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(v))) : song.bpm;
   syncTransportInputs();
-  scheduleBuild();
+  commit();
 });
 ui.bars.addEventListener("change", () => {
   const v = Number(ui.bars.value);
-  song.bars = Number.isFinite(v) ? Math.max(1, Math.min(16, Math.round(v))) : song.bars;
+  song.bars = Number.isFinite(v) ? Math.max(1, Math.min(MAX_BARS, Math.round(v))) : song.bars;
   syncTransportInputs();
   refreshRoll();
-  scheduleBuild();
+  commit();
 });
 ui.volume.addEventListener("input", () => {
   player.volume = Number(ui.volume.value);
 });
 
 ui.reset.addEventListener("click", () => {
-  song = defaultSong();
-  selectedId = song.tracks.at(-1)?.id ?? "";
-  syncTransportInputs();
-  renderTrackList();
-  refreshRoll();
-  scheduleBuild(0);
+  replaceSong(toEditorSong(demoSong()));
+  commit(0);
 });
 
 document.addEventListener("keydown", (e) => {
@@ -372,7 +419,7 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// ---- Export --------------------------------------------------------
+// ---- Files ------------------------------------------------------------
 
 function download(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -383,20 +430,92 @@ function download(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function baseName(): string {
+  return (
+    song.title
+      .trim()
+      .replace(/[^\w-]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .toLowerCase() || "song"
+  );
+}
+
+ui.save.addEventListener("click", () => {
+  download(
+    new Blob([serializeSong(toSongData(song))], { type: "application/json" }),
+    `${baseName()}${FILE_EXTENSION}`,
+  );
+});
+ui.open.addEventListener("click", () => ui.fileInput.click());
+ui.fileInput.addEventListener("change", async () => {
+  const file = ui.fileInput.files?.[0];
+  ui.fileInput.value = "";
+  if (!file) return;
+  try {
+    replaceSong(toEditorSong(parseSongText(await file.text())));
+    commit(0);
+    setStatus(`Opened ${file.name}`);
+  } catch (e) {
+    setStatus(e instanceof SongFormatError ? e.issues.join(" / ") : String(e), true);
+  }
+});
 ui.exportWav.addEventListener("click", () => {
   if (!lastAudio) return;
   const wav = encodeWav(lastAudio.left, lastAudio.right, lastAudio.sampleRate);
-  download(new Blob([wav], { type: "audio/wav" }), "song.wav");
+  download(new Blob([wav], { type: "audio/wav" }), `${baseName()}.wav`);
 });
 ui.copyCode.addEventListener("click", async () => {
   await navigator.clipboard.writeText(currentCode);
   setStatus("Copied the shader to the clipboard");
 });
 ui.downloadCode.addEventListener("click", () => {
-  download(new Blob([currentCode], { type: "text/plain" }), "song.glsl");
+  download(new Blob([currentCode], { type: "text/plain" }), `${baseName()}.glsl`);
 });
 
-// ---- Playhead display --------------------------------------------------
+// ---- Live preview -----------------------------------------------------
+
+let livePath: string | null = null;
+function setLiveBadge(connected: boolean): void {
+  ui.live.hidden = false;
+  ui.live.classList.toggle("is-offline", !connected);
+  const name = livePath ? livePath.split(/[\\/]/).pop() : "no file";
+  ui.live.textContent = connected ? `● Live: ${name}` : "○ Live: disconnected";
+  ui.live.title = livePath ?? "";
+}
+
+function applyLiveState(state: LiveState): void {
+  livePath = state.path;
+  setLiveBadge(true);
+  if (state.error) {
+    setStatus(`Song file is invalid: ${state.error}`, true);
+    return;
+  }
+  if (!state.song) {
+    setStatus("Waiting for a song to be opened (call open_song from your MCP client)");
+    return;
+  }
+  try {
+    replaceSong(toEditorSong(parseSongData(state.song), song));
+    scheduleBuild(0);
+  } catch (e) {
+    setStatus(String(e), true);
+  }
+}
+
+async function connectLive(): Promise<boolean> {
+  const found = await LiveClient.detect({
+    onState: applyLiveState,
+    onConnection: setLiveBadge,
+    onPushError: (message) => setStatus(`Could not save to the live server: ${message}`, true),
+  });
+  if (!found) return false;
+  live = found.client;
+  live.connect();
+  applyLiveState(found.state);
+  return true;
+}
+
+// ---- Playhead display -------------------------------------------------
 
 function tick(): void {
   const duration = player.duration;
@@ -412,10 +531,14 @@ function tick(): void {
   requestAnimationFrame(tick);
 }
 
-// ---- Bootstrap ------------------------------------------------------------
+// ---- Bootstrap --------------------------------------------------------
 
-syncTransportInputs();
-renderTrackList();
-refreshRoll();
-void build();
-requestAnimationFrame(tick);
+async function start(): Promise<void> {
+  if (!(await connectLive())) {
+    replaceSong(loadLocalSong());
+    scheduleBuild(0);
+  }
+  requestAnimationFrame(tick);
+}
+
+void start();

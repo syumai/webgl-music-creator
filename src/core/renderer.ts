@@ -49,12 +49,12 @@ export class SoundRenderer {
   private program: WebGLProgram | null = null;
   private renderId = 0;
 
-  constructor() {
-    const canvas = document.createElement("canvas");
-    canvas.width = 1;
-    canvas.height = 1;
-    const gl = canvas.getContext("webgl2", { antialias: false, depth: false, stencil: false });
-    if (!gl) throw new Error("This browser does not support WebGL2.");
+  /**
+   * @param gl A WebGL2 context supporting EXT_color_buffer_float. The renderer only
+   *   draws into its own framebuffer, so any context works (a canvas, an
+   *   OffscreenCanvas, or one supplied by a WebGL-capable JS runtime).
+   */
+  constructor(gl: WebGL2RenderingContext) {
     if (!gl.getExtension("EXT_color_buffer_float")) {
       throw new Error(
         "EXT_color_buffer_float is not available, so the waveform cannot be read back as floating point.",
@@ -162,6 +162,7 @@ export class SoundRenderer {
         if (id !== this.renderId) return null;
       }
     }
+    if (id !== this.renderId) return null;
     onProgress?.(1);
     return { left, right, sampleRate, elapsedMs: performance.now() - started };
   }
@@ -170,4 +171,17 @@ export class SoundRenderer {
 function sanitize(x: number): number {
   if (!Number.isFinite(x)) return 0;
   return x > 1 ? 1 : x < -1 ? -1 : x;
+}
+
+/** Create a WebGL2 context from a canvas-like object (HTMLCanvasElement or OffscreenCanvas) */
+export function createContextFromCanvas(canvas: {
+  getContext(type: "webgl2", options?: WebGLContextAttributes): unknown;
+}): WebGL2RenderingContext {
+  const gl = canvas.getContext("webgl2", {
+    antialias: false,
+    depth: false,
+    stencil: false,
+  }) as WebGL2RenderingContext | null;
+  if (!gl) throw new Error("WebGL2 is not available.");
+  return gl;
 }

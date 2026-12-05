@@ -1,6 +1,7 @@
 // Canvas-based piano roll. Click to add/remove notes, drag right to extend length.
 
-import { type Note, STEPS_PER_BAR, type Track, isBlackKey, isDrum, midiName } from "../song.ts";
+import { type NoteData, STEPS_PER_BAR, isBlackKey, isDrum, midiName } from "../../core/song.ts";
+import type { EditorTrack } from "../model.ts";
 
 const KEY_W = 48;
 const CELL_W = 22;
@@ -14,10 +15,10 @@ export interface PianoRollEvents {
 }
 
 export class PianoRoll {
-  private track: Track | null = null;
+  private track: EditorTrack | null = null;
   private steps = 16;
   private playhead = -1;
-  private dragging: Note | null = null;
+  private dragging: NoteData | null = null;
   private readonly ctx: CanvasRenderingContext2D;
 
   private readonly canvas: HTMLCanvasElement;
@@ -35,7 +36,7 @@ export class PianoRoll {
     canvas.addEventListener("pointercancel", () => this.onPointerUp());
   }
 
-  setTrack(track: Track | null, steps: number): void {
+  setTrack(track: EditorTrack | null, steps: number): void {
     this.track = track;
     this.steps = steps;
     this.resize();
@@ -102,7 +103,7 @@ export class PianoRoll {
       this.events.onChange();
       return;
     }
-    const note: Note = { start: step, length: 1, midi };
+    const note: NoteData = { start: step, length: 1, midi };
     notes.push(note);
     this.dragging = note;
     this.canvas.setPointerCapture(e.pointerId);

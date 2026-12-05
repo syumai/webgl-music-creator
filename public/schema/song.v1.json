@@ -1,0 +1,125 @@
+{
+  "$id": "https://syumai.github.io/webgl-music-creator/schema/song.v1.json",
+  "title": "WebGL Music Creator song",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "format": {
+      "type": "string",
+      "const": "webgl-music-creator.song"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "title": {
+      "default": "Untitled",
+      "type": "string",
+      "maxLength": 128
+    },
+    "bpm": {
+      "type": "integer",
+      "minimum": 40,
+      "maximum": 240
+    },
+    "bars": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16,
+      "description": "Loop length in bars (16 steps each)"
+    },
+    "tracks": {
+      "maxItems": 16,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "default": "",
+            "type": "string",
+            "maxLength": 64
+          },
+          "instrument": {
+            "type": "string",
+            "enum": [
+              "sine",
+              "triangle",
+              "square",
+              "saw",
+              "pluck",
+              "pad",
+              "bass",
+              "kick",
+              "snare",
+              "hat",
+              "clap"
+            ],
+            "description": "Melodic: sine, triangle, square, saw, pluck, pad, bass. Drums: kick, snare, hat, clap"
+          },
+          "volume": {
+            "default": 0.7,
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "pan": {
+            "default": 0,
+            "description": "-1 = left, 1 = right",
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1
+          },
+          "delay": {
+            "default": 0,
+            "description": "Delay feedback amount (delay time is 3 steps)",
+            "type": "number",
+            "minimum": 0,
+            "maximum": 0.8
+          },
+          "muted": {
+            "default": false,
+            "type": "boolean"
+          },
+          "notes": {
+            "default": [],
+            "maxItems": 1024,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "start": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Start position in steps (1 step = a 16th note, 16 steps per bar)"
+                },
+                "length": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991,
+                  "description": "Length in steps"
+                },
+                "midi": {
+                  "default": 60,
+                  "description": "MIDI note number (60 = C4). Ignored by drum instruments",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 127
+                }
+              },
+              "required": ["start", "length"],
+              "description": "A note"
+            }
+          }
+        },
+        "required": ["instrument"],
+        "description": "A track playing one instrument"
+      }
+    }
+  },
+  "required": ["format", "version", "bpm", "bars", "tracks"],
+  "description": "WebGL Music Creator song file"
+}
