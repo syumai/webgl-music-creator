@@ -6,21 +6,18 @@ import { readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { generateShader } from "../core/codegen.ts";
 import { describeSong } from "../core/edit.ts";
-import { SoundRenderer } from "../core/renderer.ts";
 import {
   type SongData,
   demoSong,
   emptySong,
   parseSongText,
   serializeSong,
-  songDuration,
   songJsonSchema,
   songWarnings,
 } from "../core/song.ts";
-import { encodeWav } from "../core/wav.ts";
-import { createWebGL2Context } from "./gl.ts";
 import { DEFAULT_PORT, startLiveServer } from "./liveServer.ts";
 import { runMcpServer } from "./mcp.ts";
+import { DEFAULT_SAMPLE_RATE, renderSongToWav } from "./render.ts";
 import { SongStore } from "./store.ts";
 
 const VERSION = "0.1.0";
@@ -32,11 +29,11 @@ Usage:
   wmc validate <file>                         Validate a song file
   wmc info <file>                             Show a summary of a song
   wmc glsl <file> [-o <out.glsl>]             Generate the GLSL sound shader
-  wmc render <file> -o <out.wav>              Render to WAV (needs a WebGL2-capable runtime)
-        [--sample-rate <hz>] [--gl-provider <module>]
+  wmc render <file> -o <out.wav>              Render to WAV in a headless browser
+        [--sample-rate <hz>] [--browser <path>] [--gl-provider <module>]
   wmc preview <file> [--port <port>]          Live preview in the browser (edits sync to the file)
   wmc mcp [--file <file>] [--port <port>]     Run the MCP server (stdio) with live preview
-        [--no-preview]
+        [--no-preview] [--browser <path>]
   wmc schema                                  Print the JSON Schema of the song format
 
 Song files use the *.song.json format: https://syumai.github.io/webgl-music-creator/schema/song.v1.json`;
@@ -49,6 +46,7 @@ const { values, positionals } = parseArgs({
     title: { type: "string" },
     "sample-rate": { type: "string" },
     "gl-provider": { type: "string" },
+    browser: { type: "string" },
     port: { type: "string" },
     file: { type: "string" },
     "no-preview": { type: "boolean" },
@@ -115,17 +113,18 @@ async function main(): Promise<void> {
     case "render": {
       if (!values.out) throw new UsageError("Missing -o <out.wav>.");
       const song = await readSong(file);
-      const sampleRate = Number(values["sample-rate"] ?? 48000);
+      const sampleRate = Number(values["sample-rate"] ?? DEFAULT_SAMPLE_RATE);
       if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000) {
         throw new UsageError(`Invalid sample rate: ${values["sample-rate"]}`);
       }
-      const renderer = new SoundRenderer(await createWebGL2Context(values["gl-provider"]));
-      renderer.compile(generateShader(song));
-      const audio = await renderer.render(songDuration(song), sampleRate);
-      if (!audio) throw new Error("Rendering was cancelled.");
-      await writeFile(values.out, new Uint8Array(encodeWav(audio.left, audio.right, sampleRate)));
+      const result = await renderSongToWav(song, {
+        sampleRate,
+        browser: values.browser,
+        glProvider: values["gl-provider"],
+      });
+      await writeFile(values.out, result.wav);
       console.error(
-        `Wrote ${values.out} (${songDuration(song).toFixed(2)} s, ${audio.elapsedMs.toFixed(0)} ms)`,
+        `Wrote ${values.out} (${result.duration.toFixed(2)} s, rendered in ${result.elapsedMs.toFixed(0)} ms on ${result.backend})`,
       );
       return;
     }
@@ -151,7 +150,7 @@ async function main(): Promise<void> {
         previewUrl = server.url;
         console.error(`wmc: live preview at ${previewUrl}`);
       }
-      await runMcpServer({ store, previewUrl, version: VERSION });
+      await runMcpServer({ store, previewUrl, version: VERSION, browser: values.browser });
       return;
     }
     case "schema": {

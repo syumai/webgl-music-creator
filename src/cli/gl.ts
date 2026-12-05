@@ -1,6 +1,5 @@
-// Obtain a WebGL2 context outside the browser.
-// The CLI assumes a JavaScript runtime that provides WebGL2, either through the
-// standard OffscreenCanvas API or through a provider module given with --gl-provider.
+// In-process WebGL2 contexts. Used instead of the headless browser when the
+// runtime provides WebGL2 itself, or when a provider module is given.
 
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,38 +10,32 @@ interface OffscreenCanvasLike {
 }
 
 /**
- * @param providerModule Path or specifier of a module exporting
- *   `createWebGL2Context(): WebGL2RenderingContext | Promise<WebGL2RenderingContext>`
+ * Load a provider module exporting
+ * `createWebGL2Context(): WebGL2RenderingContext | Promise<WebGL2RenderingContext>`.
  */
-export async function createWebGL2Context(
-  providerModule?: string,
-): Promise<WebGL2RenderingContext> {
-  if (providerModule) {
-    const specifier =
-      providerModule.startsWith(".") || providerModule.startsWith("/")
-        ? pathToFileURL(resolve(providerModule)).href
-        : providerModule;
-    const mod = (await import(specifier)) as {
-      createWebGL2Context?: () => WebGL2RenderingContext | Promise<WebGL2RenderingContext>;
-    };
-    if (typeof mod.createWebGL2Context !== "function") {
-      throw new Error(`${providerModule} does not export createWebGL2Context()`);
-    }
-    return await mod.createWebGL2Context();
+export async function createWebGL2Context(providerModule: string): Promise<WebGL2RenderingContext> {
+  const specifier =
+    providerModule.startsWith(".") || providerModule.startsWith("/")
+      ? pathToFileURL(resolve(providerModule)).href
+      : providerModule;
+  const mod = (await import(specifier)) as {
+    createWebGL2Context?: () => WebGL2RenderingContext | Promise<WebGL2RenderingContext>;
+  };
+  if (typeof mod.createWebGL2Context !== "function") {
+    throw new Error(`${providerModule} does not export createWebGL2Context()`);
   }
+  return await mod.createWebGL2Context();
+}
 
+/** WebGL2 from the runtime's own OffscreenCanvas, or null (Node.js, Bun and Deno have none today) */
+export function runtimeWebGL2Context(): WebGL2RenderingContext | null {
   const Offscreen = (
     globalThis as { OffscreenCanvas?: new (w: number, h: number) => OffscreenCanvasLike }
   ).OffscreenCanvas;
-  if (Offscreen) {
-    try {
-      return createContextFromCanvas(new Offscreen(1, 1));
-    } catch {
-      // fall through to the error below
-    }
+  if (!Offscreen) return null;
+  try {
+    return createContextFromCanvas(new Offscreen(1, 1));
+  } catch {
+    return null;
   }
-  throw new Error(
-    "This JavaScript runtime does not provide WebGL2 (OffscreenCanvas with a webgl2 context).\n" +
-      "Run the CLI on a WebGL2-capable runtime, pass --gl-provider <module>, or export WAV from the web app.",
-  );
 }

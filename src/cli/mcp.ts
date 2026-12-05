@@ -28,6 +28,9 @@ import {
   songJsonSchema,
   songWarnings,
 } from "../core/song.ts";
+import { writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { renderSongToWav } from "./render.ts";
 import type { SongStore } from "./store.ts";
 
 const INSTRUCTIONS = `WebGL Music Creator: compose music as a song file (*.song.json) that is compiled into a GLSL sound shader.
@@ -59,9 +62,12 @@ export interface McpOptions {
   store: SongStore;
   previewUrl: string | null;
   version: string;
+  /** Browser executable for render_wav (headless rendering) */
+  browser?: string;
 }
 
-export async function runMcpServer({ store, previewUrl, version }: McpOptions): Promise<void> {
+export async function runMcpServer(options: McpOptions): Promise<void> {
+  const { store, previewUrl, version } = options;
   const server = new McpServer(
     { name: "webgl-music-creator", version },
     { instructions: INSTRUCTIONS },
@@ -267,6 +273,28 @@ export async function runMcpServer({ store, previewUrl, version }: McpOptions): 
       annotations: { readOnlyHint: true },
     },
     safe(async () => text(generateShader(await store.read()))),
+  );
+
+  server.registerTool(
+    "render_wav",
+    {
+      title: "Render WAV",
+      description:
+        "Render the song to a WAV file. The GLSL shader runs in a headless browser (an installed Chrome or Edge), which takes a few seconds.",
+      inputSchema: {
+        output: z.string().min(1).describe("Output path, e.g. ./my-track.wav"),
+        sampleRate: z.int().min(8000).max(192000).default(48000),
+      },
+    },
+    safe(async ({ output, sampleRate }) => {
+      const song = await store.read();
+      const result = await renderSongToWav(song, { sampleRate, browser: options.browser });
+      const path = resolve(output);
+      await writeFile(path, result.wav);
+      return text(
+        `Wrote ${path} (${result.duration.toFixed(2)} s at ${sampleRate} Hz, rendered in ${result.elapsedMs.toFixed(0)} ms on ${result.backend}).`,
+      );
+    }),
   );
 
   server.registerTool(

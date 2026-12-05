@@ -1,18 +1,38 @@
 // Runs a sound shader with WebGL2 to obtain a PCM waveform.
 // Each pixel is one sample: render into a float texture and read it back with readPixels.
+//
+// SoundRenderer is deliberately self-contained: it references nothing outside the
+// class body, so its source (`SoundRenderer.toString()`) can be injected into a
+// headless browser and run there unchanged (see src/cli/browserRender.ts).
 
-const TEX_WIDTH = 1024;
-const BLOCK_ROWS = 64;
+export interface RenderedAudio {
+  left: Float32Array<ArrayBuffer>;
+  right: Float32Array<ArrayBuffer>;
+  sampleRate: number;
+  elapsedMs: number;
+}
 
-const VERTEX_SHADER = `#version 300 es
+export class SoundRenderer {
+  static readonly TEX_WIDTH = 1024;
+  static readonly BLOCK_ROWS = 64;
+
+  static readonly VERTEX_SHADER = `#version 300 es
 void main() {
   vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
-/** Wraps generated code. Like Shadertoy, the generated code has no #version or main */
-function wrapFragment(code: string): string {
-  return `#version 300 es
+  /** Thrown when the shader fails to compile or link */
+  static readonly ShaderError = class ShaderError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = "ShaderError";
+    }
+  };
+
+  /** Wraps generated code. Like Shadertoy, the generated code has no #version or main */
+  static wrapFragment(code: string): string {
+    return `#version 300 es
 precision highp float;
 precision highp int;
 #line 1
@@ -27,23 +47,13 @@ void main() {
   vec2 s = mainSound(samp, float(samp) / iSampleRate);
   outColor = vec4(s, 0.0, 1.0);
 }`;
-}
-
-export class ShaderError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ShaderError";
   }
-}
 
-export interface RenderedAudio {
-  left: Float32Array<ArrayBuffer>;
-  right: Float32Array<ArrayBuffer>;
-  sampleRate: number;
-  elapsedMs: number;
-}
+  static sanitize(x: number): number {
+    if (!Number.isFinite(x)) return 0;
+    return x > 1 ? 1 : x < -1 ? -1 : x;
+  }
 
-export class SoundRenderer {
   private readonly gl: WebGL2RenderingContext;
   private readonly fbo: WebGLFramebuffer;
   private program: WebGLProgram | null = null;
@@ -64,7 +74,13 @@ export class SoundRenderer {
 
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, TEX_WIDTH, BLOCK_ROWS);
+    gl.texStorage2D(
+      gl.TEXTURE_2D,
+      1,
+      gl.RGBA32F,
+      SoundRenderer.TEX_WIDTH,
+      SoundRenderer.BLOCK_ROWS,
+    );
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
@@ -79,8 +95,8 @@ export class SoundRenderer {
   /** Compile the shader. Throws ShaderError on failure and keeps the previous program */
   compile(code: string): void {
     const gl = this.gl;
-    const vs = this.compileShader(gl.VERTEX_SHADER, VERTEX_SHADER);
-    const fs = this.compileShader(gl.FRAGMENT_SHADER, wrapFragment(code));
+    const vs = this.compileShader(gl.VERTEX_SHADER, SoundRenderer.VERTEX_SHADER);
+    const fs = this.compileShader(gl.FRAGMENT_SHADER, SoundRenderer.wrapFragment(code));
     const program = gl.createProgram();
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
@@ -90,7 +106,7 @@ export class SoundRenderer {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       const log = gl.getProgramInfoLog(program) ?? "";
       gl.deleteProgram(program);
-      throw new ShaderError(log);
+      throw new SoundRenderer.ShaderError(log);
     }
     // Cancel any in-flight render
     this.renderId += 1;
@@ -101,13 +117,13 @@ export class SoundRenderer {
   private compileShader(type: number, source: string): WebGLShader {
     const gl = this.gl;
     const shader = gl.createShader(type);
-    if (!shader) throw new ShaderError("Failed to create a shader.");
+    if (!shader) throw new SoundRenderer.ShaderError("Failed to create a shader.");
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
       const log = gl.getShaderInfoLog(shader) ?? "";
       gl.deleteShader(shader);
-      throw new ShaderError(log);
+      throw new SoundRenderer.ShaderError(log);
     }
     return shader;
   }
@@ -126,11 +142,13 @@ export class SoundRenderer {
     const id = ++this.renderId;
     const gl = this.gl;
     const started = performance.now();
+    const width = SoundRenderer.TEX_WIDTH;
+    const rows = SoundRenderer.BLOCK_ROWS;
 
     const total = Math.max(1, Math.round(duration * sampleRate));
     const left = new Float32Array(total);
     const right = new Float32Array(total);
-    const blockSize = TEX_WIDTH * BLOCK_ROWS;
+    const blockSize = width * rows;
     const pixels = new Float32Array(blockSize * 4);
 
     const uBlockOffset = gl.getUniformLocation(program, "iBlockOffset");
@@ -141,17 +159,17 @@ export class SoundRenderer {
     for (let offset = 0; offset < total; offset += blockSize) {
       gl.useProgram(program);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
-      gl.viewport(0, 0, TEX_WIDTH, BLOCK_ROWS);
+      gl.viewport(0, 0, width, rows);
       gl.uniform1f(uSampleRate, sampleRate);
-      gl.uniform1i(uTexWidth, TEX_WIDTH);
+      gl.uniform1i(uTexWidth, width);
       gl.uniform1i(uBlockOffset, offset);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.readPixels(0, 0, TEX_WIDTH, BLOCK_ROWS, gl.RGBA, gl.FLOAT, pixels);
+      gl.readPixels(0, 0, width, rows, gl.RGBA, gl.FLOAT, pixels);
 
       const n = Math.min(blockSize, total - offset);
       for (let i = 0; i < n; i++) {
-        left[offset + i] = sanitize(pixels[i * 4]);
-        right[offset + i] = sanitize(pixels[i * 4 + 1]);
+        left[offset + i] = SoundRenderer.sanitize(pixels[i * 4]);
+        right[offset + i] = SoundRenderer.sanitize(pixels[i * 4 + 1]);
       }
 
       // Yield to the event loop periodically so the UI stays responsive
@@ -168,10 +186,8 @@ export class SoundRenderer {
   }
 }
 
-function sanitize(x: number): number {
-  if (!Number.isFinite(x)) return 0;
-  return x > 1 ? 1 : x < -1 ? -1 : x;
-}
+export const ShaderError = SoundRenderer.ShaderError;
+export type ShaderError = InstanceType<typeof SoundRenderer.ShaderError>;
 
 /** Create a WebGL2 context from a canvas-like object (HTMLCanvasElement or OffscreenCanvas) */
 export function createContextFromCanvas(canvas: {

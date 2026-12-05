@@ -68,7 +68,7 @@ node dist-cli/main.mjs --help
 | `wmc validate <file>`                   | Validate a song file                                          |
 | `wmc info <file>`                       | Show a summary                                                |
 | `wmc glsl <file> [-o out.glsl]`         | Generate the GLSL sound shader                                |
-| `wmc render <file> -o out.wav`          | Render to WAV (see below)                                     |
+| `wmc render <file> -o out.wav`          | Render to WAV in a headless browser (see below)               |
 | `wmc preview <file>`                    | Live preview in the browser; edits are saved back to the file |
 | `wmc mcp [--file <file>]`               | Run the MCP server (stdio) with live preview                  |
 | `wmc schema`                            | Print the JSON Schema                                         |
@@ -77,8 +77,18 @@ During development you can also run the CLI from source with `vp run wmc -- <arg
 
 ### Rendering WAV from the CLI
 
-Audio is computed by the GLSL shader on the GPU, so `wmc render` needs a JavaScript runtime that provides WebGL2. It uses `OffscreenCanvas` with a `webgl2` context when the runtime has one, or a provider module passed with `--gl-provider <module>` that exports `createWebGL2Context(): WebGL2RenderingContext`.
-Node.js does not provide WebGL2; there, export WAV from the web app instead.
+Audio is computed by the GLSL shader on the GPU, which needs WebGL2. Node.js, Bun and Deno do not provide WebGL2 (checked December 2026: Node.js 24 and Bun 1.4 have no `OffscreenCanvas`; Deno 2.9 has one, but `getContext("webgl2")` returns `null`).
+So `wmc render` (and the MCP `render_wav` tool) runs the shader in a **headless browser** through [`playwright-core`](https://playwright.dev/): the same `SoundRenderer` class as the web app runs inside the browser, and only the waveform is sent back to be written as WAV.
+
+```sh
+wmc render song.song.json -o song.wav
+# Wrote song.wav (8.14 s, rendered in 77 ms on headless browser (ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, ...)))
+```
+
+- The browser is not bundled. It uses, in order: `--browser <path>` or `$WMC_BROWSER`, Google Chrome, Microsoft Edge, then a Chromium installed with `npx playwright install chromium`.
+- The GPU is used when available; otherwise Chrome falls back to SwiftShader (CPU), which also works on CI machines.
+- It works the same under Node.js, Bun and Deno (`deno run -A dist-cli/main.mjs render ...`); the output is bit-identical.
+- If a runtime provides WebGL2 itself (`OffscreenCanvas` with `webgl2`), it is used directly. `--gl-provider <module>` plugs in any other context source: a module exporting `createWebGL2Context(): WebGL2RenderingContext`.
 
 ## MCP server (AI composition + live preview)
 
@@ -94,7 +104,7 @@ claude mcp add webgl-music -- node /path/to/webgl-music-creator/dist-cli/main.mj
 
 Then ask the agent to open a song (e.g. "open `./songs/jam.song.json` and write a lo-fi beat") and open the preview URL it returns.
 
-Tools: `open_song`, `get_song`, `replace_song`, `update_song`, `add_track`, `update_track`, `remove_track`, `add_notes`, `remove_notes`, `get_shader`, `get_preview_url`.
+Tools: `open_song`, `get_song`, `replace_song`, `update_song`, `add_track`, `update_track`, `remove_track`, `add_notes`, `remove_notes`, `get_shader`, `render_wav`, `get_preview_url`.
 
 The preview server serves the locally built app. You can also connect the hosted app to it: `https://syumai.github.io/webgl-music-creator/?live=http://127.0.0.1:5299`.
 The server listens on 127.0.0.1 only, and accepts API requests only from localhost origins and the GitHub Pages origin.
